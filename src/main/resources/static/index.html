@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Synapx FNOL Agent</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <style>
+        body { background-color: #f8f9fa; }
+        .agent-card { max-width: 800px; margin: 50px auto; box-shadow: 0 4px 6px rgba(0,0,0,0.1); }
+        .json-bg { background-color: #2d2d2d; color: #50fa7b; font-family: monospace; padding: 15px; border-radius: 5px; }
+        .status-badge { font-size: 1.2em; padding: 10px 20px; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <div class="card agent-card">
+        <div class="card-header bg-primary text-white text-center py-4">
+            <h3>🤖 FNOL Claims Processing Agent</h3>
+            <p class="mb-0">Upload a PDF claim to extract data and route automatically</p>
+        </div>
+        <div class="card-body p-5">
+
+            <div class="mb-4">
+                <label for="claimFile" class="form-label fw-bold">Select FNOL Document (PDF)</label>
+                <input class="form-control form-control-lg" type="file" id="claimFile" accept=".pdf">
+            </div>
+
+            <div class="d-grid gap-2">
+                <button onclick="uploadClaim()" class="btn btn-dark btn-lg" id="uploadBtn">
+                    🚀 Process Claim
+                </button>
+            </div>
+
+            <div id="loading" class="text-center mt-4 d-none">
+                <div class="spinner-border text-primary" role="status">
+                    <span class="visually-hidden">Loading...</span>
+                </div>
+                <p class="mt-2 text-muted">Analyzing document & applying rules...</p>
+            </div>
+
+            <div id="results" class="mt-5 d-none">
+                <hr>
+                <h4 class="mb-3">📋 Analysis Result</h4>
+
+                <div class="text-center mb-4">
+                    <span id="routeBadge" class="badge rounded-pill status-badge"></span>
+                </div>
+
+                <div class="alert alert-light border-start border-4 border-info">
+                    <strong>🤖 AI Reasoning:</strong> <span id="reasoningText"></span>
+                </div>
+
+                <div id="missingFieldsAlert" class="alert alert-danger d-none">
+                    <strong>⚠️ Missing Fields:</strong> <span id="missingFieldsText"></span>
+                </div>
+
+                <h5 class="mt-4">Extracted Data</h5>
+                <table class="table table-bordered table-striped">
+                    <tbody id="dataTable">
+                    </tbody>
+                </table>
+
+                <button class="btn btn-sm btn-outline-secondary mt-3" type="button" data-bs-toggle="collapse" data-bs-target="#rawJson">
+                    View Raw JSON
+                </button>
+                <div class="collapse mt-2" id="rawJson">
+                    <div class="json-bg" id="jsonOutput"></div>
+                </div>
+            </div>
+
+        </div>
+    </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+<script>
+    async function uploadClaim() {
+        const fileInput = document.getElementById('claimFile');
+        const file = fileInput.files[0];
+        const btn = document.getElementById('uploadBtn');
+
+        // IF we are in "Reset Mode" (user clicked "Analyze Another")
+        if (btn.innerText.includes("Analyze Another")) {
+            resetForm();
+            return;
+        }
+
+        if (!file) {
+            alert("Please select a PDF file first!");
+            return;
+        }
+
+        // Show loading state
+        document.getElementById('loading').classList.remove('d-none');
+        document.getElementById('results').classList.add('d-none');
+        btn.disabled = true;
+        btn.innerText = "Processing..."; // Give immediate feedback
+
+        const formData = new FormData();
+        formData.append("file", file);
+
+        try {
+            const response = await fetch('/api/claims/upload', {
+                method: 'POST',
+                body: formData
+            });
+
+            if (!response.ok) throw new Error("Upload failed");
+
+            const data = await response.json();
+            displayResults(data);
+
+        } catch (error) {
+            alert("Error: " + error.message);
+            btn.innerText = "🚀 Process Claim"; // Reset on error
+            btn.disabled = false;
+        } finally {
+            document.getElementById('loading').classList.add('d-none');
+        }
+    }
+
+    function displayResults(data) {
+        document.getElementById('results').classList.remove('d-none');
+
+        // CHANGE BUTTON TO "RESET" MODE
+        const btn = document.getElementById('uploadBtn');
+        btn.innerText = "🔄 Analyze Another Document";
+        btn.classList.replace('btn-dark', 'btn-outline-primary'); // Change style to look less aggressive
+        btn.disabled = false;
+
+        // 1. Update Badge
+        const badge = document.getElementById('routeBadge');
+        badge.innerText = data.recommendedRoute;
+        badge.className = 'badge rounded-pill status-badge'; // Reset classes
+
+        if (data.recommendedRoute === 'FAST_TRACK') badge.classList.add('bg-success');
+        else if (data.recommendedRoute === 'MANUAL_REVIEW') badge.classList.add('bg-warning', 'text-dark');
+        else if (data.recommendedRoute === 'INVESTIGATION_FLAG') badge.classList.add('bg-danger');
+        else if (data.recommendedRoute === 'SPECIALIST_QUEUE') badge.classList.add('bg-info', 'text-dark');
+        else badge.classList.add('bg-secondary');
+
+        // 2. Update Reasoning
+        document.getElementById('reasoningText').innerText = data.reasoning;
+
+        // 3. Handle Missing Fields
+        const missingAlert = document.getElementById('missingFieldsAlert');
+        const missingText = document.getElementById('missingFieldsText');
+
+        if (data.missingFields && data.missingFields.length > 0) {
+            missingAlert.classList.remove('d-none');
+            missingText.innerText = data.missingFields.join(", ");
+        } else {
+            missingAlert.classList.add('d-none');
+        }
+
+        // 4. Populate Table
+        const tableBody = document.getElementById('dataTable');
+        tableBody.innerHTML = "";
+
+        // Add extracted fields to table
+        for (const [key, value] of Object.entries(data.extractedFields)) {
+            // Clean up key names for display (e.g., "policyNumber" -> "Policy Number")
+            const label = key.replace(/([A-Z])/g, ' $1').replace(/^./, str => str.toUpperCase());
+
+            const row = `<tr>
+                            <th class="text-muted" width="30%">${label}</th>
+                            <td class="fw-bold">${value}</td>
+                         </tr>`;
+            tableBody.innerHTML += row;
+        }
+
+        // 5. Raw JSON (Hidden by default)
+        document.getElementById('jsonOutput').innerText = JSON.stringify(data, null, 2);
+    }
+
+    function resetForm() {
+        // Clear file input
+        document.getElementById('claimFile').value = "";
+
+        // Hide results
+        document.getElementById('results').classList.add('d-none');
+
+        // Reset Button to original state
+        const btn = document.getElementById('uploadBtn');
+        btn.innerText = "🚀 Process Claim";
+        btn.classList.replace('btn-outline-primary', 'btn-dark');
+
+        // Focus user back on file input
+        document.getElementById('claimFile').click();
+    }
+</script>
+
+</body>
+</html>
